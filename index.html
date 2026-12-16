@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Twin Flame Light</title>
+<style>
+:root{--black:#0B0B0C;--ruby:#C8102E;--ember:#FF5A1F;--amber:#FF9E1B;--spark:#FFD23F;--grey:#8A8A8F}
+*{box-sizing:border-box}
+body{margin:0;background:var(--black);color:#fff;font:16px/1.45 -apple-system,Inter,Roboto,sans-serif;padding:18px 16px 60px;max-width:640px;margin-inline:auto}
+h1{font:400 26px Georgia,'Playfair Display',serif;letter-spacing:.28em;margin:6px 0 2px}
+.sub{color:var(--grey);font-size:12px;letter-spacing:.2em;text-transform:uppercase;margin-bottom:18px}
+h2{font-size:12px;letter-spacing:.2em;text-transform:uppercase;color:var(--ember);margin:26px 0 8px}
+.card{background:#141415;border:1px solid #232325;border-radius:10px;padding:14px}
+button,.btn{background:var(--ruby);color:#fff;border:0;border-radius:8px;padding:13px 16px;font-size:16px;font-weight:600;width:100%;margin:5px 0;display:block;text-align:center}
+button.sec,.btn.sec{background:#26262a}
+button:disabled{opacity:.4}
+.big{padding:20px;font-size:20px;letter-spacing:.08em}
+input[type=file]{display:none}
+.row{display:flex;gap:8px}.row>*{flex:1}
+select,input[type=range]{width:100%;margin:6px 0}
+select{background:#26262a;color:#fff;border:0;border-radius:8px;padding:12px;font-size:16px}
+#prev{width:100%;height:90px;border-radius:8px;background:#000;display:block}
+#status{font-size:20px;margin:4px 0}
+.muted{color:var(--grey);font-size:13px}
+#log{font:12px/1.4 ui-monospace,monospace;color:#b8b8bd;white-space:pre-wrap;max-height:260px;overflow:auto}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:#444;margin-right:8px}
+.on{background:var(--amber)}
+</style>
+</head>
+<body>
+<h1>TWIN FLAME</h1>
+<div class="sub">Light control · feel the heat</div>
+
+<canvas id="prev" width="600" height="90"></canvas>
+
+<h2>1 · Трек</h2>
+<div class="card">
+  <label class="btn sec" for="file">Выбрать файл с вашей музыкой</label>
+  <input id="file" type="file" accept="audio/*">
+  <div id="trackInfo" class="muted">Файл не выбран. Нужен тот же трек, под который вы выступаете.</div>
+</div>
+
+<h2>2 · Лента (Bluetooth)</h2>
+<div class="card">
+  <div class="row">
+    <button class="sec" id="c0">Лента 1</button>
+    <button class="sec" id="c1">Лента 2</button>
+  </div>
+  <div id="bleInfo" class="muted">Приложение ZENGGE на телефоне должно быть полностью закрыто.</div>
+</div>
+
+<h2>3 · Шоу</h2>
+<div class="card">
+  <select id="mode">
+    <option value="both">Сценарий + реакция на звук</option>
+    <option value="scene">Только сценарий по треку</option>
+    <option value="react">Только реакция на звук</option>
+  </select>
+  <div class="muted">Опережение (компенсация задержки Bluetooth): <span id="leadV">150</span> мс</div>
+  <input id="lead" type="range" min="0" max="500" step="10" value="150">
+  <div class="muted">Яркость: <span id="briV">100</span>%</div>
+  <input id="bri" type="range" min="10" max="100" step="5" value="100">
+  <button class="big" id="arm">СЛУШАТЬ</button>
+  <div id="status"><span class="dot" id="dot"></span><span id="st">Не запущено</span></div>
+  <div class="muted" id="conf"></div>
+  <button class="sec" id="demo">Тест: прогнать сценарий с начала</button>
+</div>
+
+<h2>Журнал</h2>
+<div class="card"><div id="log"></div></div>
+
+<script>
+'use strict';
+/* ---------- палитра Twin Flame ---------- */
+const PAL={black:[0,0,0],white:[255,255,255],ruby:[200,16,46],ember:[255,90,31],amber:[255,158,27],spark:[255,210,63]};
+const clamp=(x,a=0,b=1)=>Math.min(b,Math.max(a,x));
+const mix=(a,b,t)=>a.map((v,i)=>v+(b[i]-v)*t);
+const ramp=x=>x<.5?mix(PAL.ruby,PAL.ember,x*2):mix(PAL.ember,PAL.amber,(x-.5)*2);
+const $=s=>document.querySelector(s);
+const logEl=$('#log');
+function log(...a){logEl.textContent+=a.join(' ')+'\n';logEl.scrollTop=1e9;}
+
+/* ---------- спектр ---------- */
+const N=2048,NB=24,HOPS=0.05;
+const win=new Float32Array(N);for(let i=0;i<N;i++)win[i]=.5-.5*Math.cos(2*Math.PI*i/(N-1));
+const cosT=new Float32Array(N/2),sinT=new Float32Array(N/2);
+for(let i=0;i<N/2;i++){cosT[i]=Math.cos(2*Math.PI*i/N);sinT[i]=-Math.sin(2*Math.PI*i/N);}
+const rev=new Uint16Array(N);for(let i=0,b=Math.log2(N);i<N;i++){let r=0;for(let k=0;k<b;k++)if(i>>k&1)r|=1<<(b-1-k);rev[i]=r;}
+const re=new Float32Array(N),im=new Float32Array(N);
+function fft(){
+  for(let i=0;i<N;i++){const j=rev[i];if(j>i){let t=re[i];re[i]=re[j];re[j]=t;t=im[i];im[i]=im[j];im[j]=t;}}
+  for(let s=2;s<=N;s<<=1){const h=s>>1,st=N/s;
+    for(let i=0;i<N;i+=s)for(let k=0;k<h;k++){
+      const c=cosT[k*st],sn=sinT[k*st],a=i+k,b=a+h;
+      const tr=re[b]*c-im[b]*sn,ti=re[b]*sn+im[b]*c;
+      re[b]=re[a]-tr;im[b]=im[a]-ti;re[a]+=tr;im[a]+=ti;}}
+}
+let bands=null;
+function setupBands(sr){
+  const lo=40,hi=Math.min(10000,sr/2*.95);bands=[];
+  for(let k=0;k<NB;k++){
+    const e0=lo*Math.pow(hi/lo,k/NB)*N/sr,e1=lo*Math.pow(hi/lo,(k+1)/NB)*N/sr;
+    const a=Math.max(1,Math.floor(e0)),b=Math.max(a,Math.floor(e1)-1);bands.push([a,b]);}
+}
+function feat(src,off,out,o2){
+  for(let i=0;i<N;i++){re[i]=src[off+i]*win[i];im[i]=0;}
+  fft();
+  for(let b=0;b<NB;b++){const [a,z]=bands[b];let e=0;
+    for(let k=a;k<=z;k++)e+=re[k]*re[k]+im[k]*im[k];
+    out[o2+b]=10*Math.log10(e/(z-a+1)+1e-9);}
+  // потолок/пол относительно самой громкой полосы кадра: не зависит от громкости и шума зала
+  let mx=-1e9;for(let b=0;b<NB;b++)if(out[o2+b]>mx)mx=out[o2+b];
+  for(let b=0;b<NB;b++)if(out[o2+b]<mx-40)out[o2+b]=mx-40;
+}
+
+/* ---------- аудио ---------- */
+let ctx=null;
+function getCtx(){if(!ctx){ctx=new (window.AudioContext||window.webkitAudioContext)();setupBands(ctx.sampleRate);}return ctx;}
+
+/* ---------- анализ трека ---------- */
+let TR=null; // {T,F,Ft,P2,env,on,str,dur,sr}
+$('#file').onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;
+  $('#trackInfo').textContent='Анализирую…';
+  try{TR=await analyze(f);}catch(err){$('#trackInfo').textContent='Не удалось прочитать файл: '+err.message;return;}
+  const m=Math.floor(TR.dur/60),s=Math.round(TR.dur%60);
+  $('#trackInfo').textContent=`${f.name}: ${m}:${String(s).padStart(2,'0')}, найдено ударов: ${TR.on.length}`;
+  log('Трек проанализирован, сценарий построен.');
+};
+async function analyze(file){
+  const c=getCtx();
+  const buf=await c.decodeAudioData(await file.arrayBuffer());
+  const sr=c.sampleRate,len=buf.length,hop=Math.round(sr*HOPS);
+  const mono=new Float32Array(len);
+  for(let ch=0;ch<buf.numberOfChannels;ch++){const d=buf.getChannelData(ch);for(let i=0;i<len;i++)mono[i]+=d[i]/buf.numberOfChannels;}
+  const T=Math.floor((len-N)/hop);
+  const F=new Float32Array(T*NB);
+  for(let t=0;t<T;t++){feat(mono,t*hop,F,t*NB);if(t%300===299)await new Promise(r=>setTimeout(r));}
+  // транспонированная копия и суммы квадратов для сопоставления
+  const Ft=new Float32Array(T*NB);
+  for(let t=0;t<T;t++)for(let b=0;b<NB;b++)Ft[b*T+t]=F[t*NB+b];
+  const P2=new Float64Array(NB*(T+1)),P1=new Float64Array(NB*(T+1));
+  for(let b=0;b<NB;b++)for(let t=0;t<T;t++){const v=Ft[b*T+t];P1[b*(T+1)+t+1]=P1[b*(T+1)+t]+v;P2[b*(T+1)+t+1]=P2[b*(T+1)+t]+v*v;}
+  // огибающая громкости
+  const tot=new Float32Array(T);
+  for(let t=0;t<T;t++){let s=0;for(let b=0;b<NB;b++)s+=Math.pow(10,F[t*NB+b]/10);tot[t]=10*Math.log10(s+1e-12);}
+  const sm=new Float32Array(T),R=10;
+  for(let t=0;t<T;t++){let s=0,n=0;for(let k=Math.max(0,t-R);k<=Math.min(T-1,t+R);k++){s+=tot[k];n++;}sm[t]=s/n;}
+  const sorted=[...sm].sort((a,b)=>a-b),p5=sorted[Math.floor(T*.05)],p95=sorted[Math.floor(T*.95)];
+  const env=sm.map(v=>clamp((v-p5)/Math.max(1,p95-p5)));
+  // удары: положительный поток в нижних полосах
+  const flux=new Float32Array(T);
+  for(let t=1;t<T;t++){let s=0;for(let b=0;b<12;b++)s+=Math.min(20,Math.max(0,F[t*NB+b]-F[(t-1)*NB+b]));flux[t]=s;}
+  const fs=[...flux].sort((a,b)=>a-b),f95=Math.max(1,fs[Math.floor(T*.95)]);
+  const on=[],str=[];let last=-99;
+  for(let t=2;t<T-2;t++){
+    let m=0,n=0;for(let k=Math.max(0,t-20);k<Math.min(T,t+20);k++){m+=flux[k];n++;}m/=n;
+    if(flux[t]>=flux[t-1]&&flux[t]>=flux[t+1]&&flux[t]>m*1.5+2&&t-last>=5){
+      on.push(t*HOPS+N/sr);str.push(clamp(flux[t]/f95,.25,1));last=t;}
+  }
+  return{T,F,Ft,P1,P2,env,on,str,dur:len/sr,sr};
+}
+
+/* ---------- сценарий: цвет в момент времени t ---------- */
+function pulseAt(t,on,str){
+  let lo=0,hi=on.length-1,k=-1;
+  while(lo<=hi){const m=(lo+hi)>>1;if(on[m]<=t){k=m;lo=m+1;}else hi=m-1;}
+  let a=0,b=0;
+  for(let j=k;j>=0&&j>k-4&&t-on[j]<.6;j--){
+    const p=str[j]*Math.exp(-(t-on[j])/.14);
+    if(j%2===0){a=Math.max(a,p);b=Math.max(b,p*.45);}else{b=Math.max(b,p);a=Math.max(a,p*.45);}
+  }
+  return[a,b];
+}
+function paint(e,p,t){ // e - энергия 0..1, p - вспышка 0..1
+  let col=ramp(e);
+  col=mix(col,PAL.spark,clamp(p*(.35+e)));
+  if(p>.85&&e>.6)col=mix(col,PAL.white,(p-.85)*5);
+  let v=clamp(.08+.5*e+.55*p);
+  if(e<.25)v*=.85+.15*Math.sin(2*Math.PI*t/3);
+  return col.map(x=>x*v);
+}
+function sceneAt(t){
+  const i=clamp(Math.floor((t-N/TR.sr)/HOPS),0,TR.T-1);
+  const [pa,pb]=pulseAt(t,TR.on,TR.str);
+  return[paint(TR.env[i],pa,t),paint(TR.env[i],pb,t)];
+}
+
+/* ---------- реакция на живой звук ---------- */
+const live={prev:null,tot:0,ceil:-60,floor:-20,flux:0,env:0,pulses:[],lastB:0};
+function liveUpdate(v,now){
+  let s=0;for(let b=0;b<NB;b++)s+=Math.pow(10,v[b]/10);
+  const tot=10*Math.log10(s+1e-12);
+  live.ceil=Math.max(tot,live.ceil-.02);live.floor=Math.min(tot,live.floor+.01);
+  live.env+=(clamp((tot-live.floor)/Math.max(6,live.ceil-live.floor))-live.env)*.25;
+  if(live.prev){let f=0;for(let b=0;b<12;b++)f+=Math.min(20,Math.max(0,v[b]-live.prev[b]));
+    if(f>live.flux*1.6+3&&now-live.lastB>250&&live.env>.15){live.pulses.push([now,clamp(f/30,.3,1)]);live.lastB=now;if(live.pulses.length>8)live.pulses.shift();}
+    live.flux+=(f-live.flux)*.08;}
+  live.prev=Float32Array.from(v);
+}
+function livePulse(now){
+  let a=0,b=0;
+  live.pulses.forEach(([t,s],j)=>{const p=s*Math.exp(-(now-t)/140);if(p<.01)return;
+    if(j%2===0){a=Math.max(a,p);b=Math.max(b,p*.45);}else{b=Math.max(b,p);a=Math.max(a,p*.45);}});
+  return[a,b];
+}
+
+/* ---------- распознавание: где мы в треке ---------- */
+const HIST=160;let hist=[]; // последние кадры живого звука
+function matchWindow(W,lo,hi){
+  const {T,Ft,P1,P2}=TR,n=hist.length;if(n<W)return null;
+  const z=new Float32Array(NB*W),act=[];
+  for(let b=0;b<NB;b++){
+    let m=0;for(let i=0;i<W;i++)m+=hist[n-W+i][b];m/=W;
+    let v=0;for(let i=0;i<W;i++){const d=hist[n-W+i][b]-m;v+=d*d;}
+    const sd=Math.sqrt(v/W);
+    if(sd<.5)continue;
+    for(let i=0;i<W;i++)z[b*W+i]=(hist[n-W+i][b]-m)/sd;
+    act.push(b);
+  }
+  if(act.length<8)return{score:0,p:0,second:0};
+  lo=Math.max(0,lo);hi=Math.min(T-W,hi);
+  const scores=new Float32Array(Math.max(0,hi-lo+1));
+  for(let p=lo;p<=hi;p++){
+    let sc=0,cnt=0;
+    for(const b of act){
+      const o=b*(T+1),mt=(P1[o+p+W]-P1[o+p])/W,vt=(P2[o+p+W]-P2[o+p])/W-mt*mt;
+      if(vt<.25)continue;
+      let d=0;const tb=b*T+p,zb=b*W;
+      for(let i=0;i<W;i++)d+=z[zb+i]*Ft[tb+i];
+      sc+=d/W/Math.sqrt(vt);cnt++;
+    }
+    scores[p-lo]=cnt>=8?sc/cnt:0;
+  }
+  let best=-1,bp=0;for(let i=0;i<scores.length;i++)if(scores[i]>best){best=scores[i];bp=i;}
+  let second=-1;for(let i=0;i<scores.length;i++)if(Math.abs(i-bp)>20&&scores[i]>second)second=scores[i];
+  return{score:best,p:bp+lo,second:Math.max(0,second),W};
+}
+
+/* ---------- состояние шоу ---------- */
+const S={armed:false,locked:false,offset:0,lastGood:0,cand:null,frames:0,demo:false,lastSync:0};
+function trackTime(now){return S.locked?now/1000+S.offset+$('#lead').value/1000:null;}
+function setStatus(txt,on){$('#st').textContent=txt;$('#dot').className='dot'+(on?' on':'');}
+
+function onLive(frame,now){
+  if(!S.armed)return;
+  const v=new Float32Array(NB);feat(frame,0,v,0);
+  S.frames++;if(S.frames<3)return;
+  hist.push(v);if(hist.length>HIST)hist.shift();
+  liveUpdate(v,now);
+  if(!TR||S.demo)return;
+  if(S.frames%10!==0)return;
+  const lead=$('#lead').value/1000,tEnd=(p,W)=>(p+W-1)*HOPS+N/TR.sr;
+  if(!S.locked){
+    let found=null,info='';
+    // 1) быстрый детектор старта: музыка началась m кадров назад, трек с самого начала
+    let bm=null;
+    for(const m of [24,32,40,56,72,100]){
+      const r=matchWindow(m,0,0);if(r&&(!bm||r.score>bm.score))bm={...r,W:m};
+    }
+    if(bm){info=`старт ${bm.score.toFixed(2)}`;if(bm.score>=.5)found={off:tEnd(0,bm.W)-now/1000,score:bm.score,how:'с начала'};}
+    // 2) общий поиск по всему треку (если вошли в середину): нужен явный отрыв от остальных мест
+    if(!found)for(const W of [60,100,160]){
+      const r=matchWindow(W,0,TR.T-W);if(!r)continue;
+      info+=` · ${W*HOPS}с ${r.score.toFixed(2)}/${r.second.toFixed(2)}`;
+      if(r.score>=.35&&r.score-r.second>=.07){found={off:tEnd(r.p,W)-now/1000,score:r.score,how:'в середине'};break;}
+    }
+    $('#conf').textContent='сходство: '+info;
+    if(found){
+      if(S.cand!==null&&Math.abs(S.cand-found.off)<.4){
+        S.locked=true;S.offset=found.off;S.lastGood=now;S.jump=0;window.__lockAt=now;
+        log(`Нашёл трек (${found.how}): позиция ${(S.offset+now/1000).toFixed(1)} с, сходство ${found.score.toFixed(2)}`);
+        setStatus('Свет идёт по сценарию',true);
+      }
+      S.cand=found.off;
+    }else S.cand=null;
+  }else if(S.frames%20===0){
+    const exp=Math.round((trackTime(now)-lead-N/TR.sr)/HOPS)-59;
+    const r=matchWindow(60,exp-30,exp+30);
+    if(r){
+      $('#conf').textContent=`сходство ${r.score.toFixed(2)}`;
+      if(r.score>=.25){
+        S.lastGood=now;
+        const off=tEnd(r.p,60)-now/1000,d=off-S.offset;
+        if(Math.abs(d)<.3){S.offset+=d*.2;S.jump=0;}
+        else{ // большой скачок принимаем, только если он повторяется
+          if(S.jumpTo!==undefined&&Math.abs(S.jumpTo-off)<.2)S.jump++;else S.jump=1;
+          S.jumpTo=off;if(S.jump>=4){S.offset=off;S.jump=0;log('Подстроил позицию на',d.toFixed(2),'с');}
+        }
+      }else if(now-S.lastGood>12000)loseLock('музыка пропала');
+    }
+  }
+}
+function loseLock(why){S.locked=false;S.cand=null;setStatus('Слушаю… ('+why+')',false);log('Сопровождение прервано:',why);}
+
+/* ---------- запуск микрофона ---------- */
+let node=null,stream=null,wake=null;
+$('#arm').onclick=async()=>{
+  if(S.armed){stopAll();return;}
+  if(!TR){log('Сначала выберите файл трека.');return;}
+  const c=getCtx();await c.resume();
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+  }catch(e){log('Нет доступа к микрофону:',e.message);return;}
+  const hop=Math.round(c.sampleRate*HOPS);
+  const code=`class P extends AudioWorkletProcessor{constructor(o){super();this.n=${N};this.hop=o.processorOptions.hop;this.r=new Float32Array(this.n);this.w=0;this.c=0;}
+process(ins){const ch=ins[0]&&ins[0][0];if(!ch)return true;for(let i=0;i<ch.length;i++){this.r[this.w]=ch[i];this.w=(this.w+1)%this.n;
+if(++this.c>=this.hop){this.c=0;const o=new Float32Array(this.n);for(let k=0;k<this.n;k++)o[k]=this.r[(this.w+k)%this.n];this.port.postMessage(o,[o.buffer]);}}return true;}}
+registerProcessor('cap',P);`;
+  await c.audioWorklet.addModule('data:text/javascript;base64,'+btoa(code));
+  node=new AudioWorkletNode(c,'cap',{processorOptions:{hop}});
+  node.port.onmessage=e=>onLive(e.data,performance.now());
+  const src=c.createMediaStreamSource(stream);src.connect(node);
+  const mute=c.createGain();mute.gain.value=0;node.connect(mute).connect(c.destination);
+  Object.assign(S,{armed:true,locked:false,cand:null,frames:0,demo:false});hist=[];
+  $('#arm').textContent='СТОП';setStatus('Слушаю… жду вашу музыку',false);
+  try{wake=await navigator.wakeLock.request('screen');}catch(e){}
+  log('Слушаю микрофон. Экран не погаснет.');
+};
+function stopAll(){
+  S.armed=false;S.locked=false;S.demo=false;
+  if(stream)stream.getTracks().forEach(t=>t.stop());
+  if(node){node.disconnect();node=null;}
+  if(wake){wake.release();wake=null;}
+  $('#arm').textContent='СЛУШАТЬ';setStatus('Не запущено',false);$('#conf').textContent='';
+}
+$('#demo').onclick=()=>{
+  if(!TR){log('Сначала выберите файл трека.');return;}
+  stopAll();S.armed=true;S.demo=true;S.locked=true;S.offset=-performance.now()/1000;
+  $('#arm').textContent='СТОП';setStatus('Тест: сценарий с начала',true);
+};
+
+/* ---------- выход: превью + Bluetooth ---------- */
+const outs=[{dev:null,chr:null,busy:false,last:''},{dev:null,chr:null,busy:false,last:''}];
+const SERVICES=[0xffff,0xffe0,0xffe5,0xfff0,0xff00,0xfe00,0xfd00,0xffd0,0xffb0,0xffc0,0xfee0,0x1827,0x1828,0xae00,0xaf00];
+async function connectBle(i){
+  if(!navigator.bluetooth){log('Этот браузер не умеет Bluetooth. Откройте страницу в Chrome на Android.');return;}
+  try{
+    const dev=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:SERVICES});
+    log(`Лента ${i+1}: ${dev.name||'без имени'} (${dev.id.slice(0,8)})`);
+    const srv=await dev.gatt.connect();
+    const o=outs[i];o.chr=o.enc=null;o.busy=false;o.last='';
+    for(const s of await srv.getPrimaryServices()){
+      log('  сервис',s.uuid);
+      for(const ch of await s.getCharacteristics()){
+        const p=Object.entries(ch.properties).filter(([,v])=>v).map(([k])=>k).join(',');
+        log('    характеристика',ch.uuid,p);
+        const enc=ENCODERS[ch.uuid.slice(4,8)];
+        if(enc){o.chr=ch;o.enc=enc;}
+      }
+    }
+    o.dev=dev;
+    dev.ongattserverdisconnected=()=>{if(o.dev===dev){o.chr=null;$('#c'+i).textContent=`Лента ${i+1}`;log(`Лента ${i+1}: связь потеряна, нажмите кнопку снова.`);}};
+    $('#c'+i).textContent=`Лента ${i+1}: ${dev.name||'подключена'}`;
+    $('#bleInfo').textContent=o.chr?'Подключено, цвет отправляется на ленту.':'Подключено, но протокол этой ленты незнаком. Скопируйте журнал.';
+  }catch(e){log(`Лента ${i+1}:`,e.message);}
+}
+$('#c0').onclick=()=>connectBle(0);$('#c1').onclick=()=>connectBle(1);
+// Протоколы Zengge по открытым разборам сообщества, по номеру характеристики записи.
+let seq=0;
+function rgbOld(r,g,b){return new Uint8Array([0x56,r,g,b,0,0xf0,0xaa]);} // Triones / LEDBLE
+function rgbNew(r,g,b){ // LEDnetWF: оттенок/2, насыщенность %, яркость %
+  const mx=Math.max(r,g,b),d=mx-Math.min(r,g,b);
+  let h=!d?0:mx===r?(g-b)/d:mx===g?(b-r)/d+2:(r-g)/d+4;h=(h*60+360)%360;
+  return new Uint8Array([0,++seq&255,0x80,0,0,0x0d,0x0e,0x0b,0x3b,0xa1,Math.round(h/2),mx?Math.round(d/mx*100):0,Math.round(mx/2.55),0,0,0,0,0,0,0,0]);
+}
+const ENCODERS={ff01:rgbNew,ffd9:rgbOld,ffe9:rgbOld};
+function sendBle(i,rgb){
+  const o=outs[i];if(!o.chr||o.busy)return;
+  const key=rgb.join();if(key===o.last)return;o.last=key;o.busy=true;
+  o.chr.writeValueWithoutResponse(o.enc(...rgb)).catch(()=>{o.last='';}).finally(()=>o.busy=false);
+}
+
+/* ---------- главный цикл ---------- */
+const cv=$('#prev'),g=cv.getContext('2d');
+let lastSend=0;
+function frame(){
+  const now=performance.now(),mode=$('#mode').value,bri=$('#bri').value/100;
+  let cols=[[0,0,0],[0,0,0]];
+  const t=trackTime(now);
+  if(S.armed&&(S.locked||mode==='react'||mode==='both')){
+    if(S.locked&&mode!=='react'&&TR){
+      cols=sceneAt(t);
+      if(t>TR.dur+1){S.demo?stopAll():loseLock('трек закончился');}
+      if(mode==='both'&&!S.demo){const [a,b]=livePulse(now);
+        cols=[mix(cols[0],PAL.spark.map(x=>x*.9),a*.5),mix(cols[1],PAL.spark.map(x=>x*.9),b*.5)];}
+    }else if(mode==='react'||mode==='both'){
+      const [a,b]=livePulse(now);const k=mode==='both'?.7:1;cols=[paint(live.env*k,a,now/1000),paint(live.env*k,b,now/1000)];
+    }
+  }
+  cols=cols.map(c=>c.map(x=>Math.round(clamp(x*bri,0,255))));
+  g.fillStyle='#000';g.fillRect(0,0,cv.width,cv.height);
+  cols.forEach((c,i)=>{g.fillStyle=`rgb(${c})`;g.fillRect(10+i*(cv.width/2),12,cv.width/2-20,66);});
+  window.__tf={cols,t,locked:S.locked};
+  if(now-lastSend>50){lastSend=now;cols.forEach((c,i)=>sendBle(i,c));}
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+$('#lead').oninput=e=>$('#leadV').textContent=e.target.value;
+$('#bri').oninput=e=>$('#briV').textContent=e.target.value;
+</script>
+</body>
+</html>
